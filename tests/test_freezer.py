@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import sys
 import sysconfig
+import textwrap
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -14,6 +18,7 @@ from cx_Freeze import Freezer
 from cx_Freeze._compat import (
     ABI_THREAD,
     IS_CONDA,
+    IS_LINUX,
     IS_MACOS,
     IS_MINGW,
     IS_UCRT,
@@ -609,3 +614,114 @@ def test_freezer_excludes(tmp_package: TempPackage) -> None:
         for fn in filelist:
             print(fn)
         assert len(filelist) == 3
+
+
+def _compile_shared(
+    gcc: str, output: Path, source: str, extra: list[str]
+) -> None:
+    subprocess.run(
+        [
+            gcc,
+            "-shared",
+            "-fPIC",
+            "-o",
+            os.fspath(output),
+            "-x",
+            "c",
+            "-",
+            *extra,
+        ],
+        input=source,
+        text=True,
+        check=True,
+    )
+
+
+@pytest.mark.skipif(not IS_LINUX, reason="Linux test")
+def test_linux_dependency_rpath_is_stable(tmp_path: Path) -> None:
+    """Copied binaries keep the same rpath for every hash seed.
+
+    The dependency list used to be a set. Its order follows
+    PYTHONHASHSEED, and that order was written into DT_RUNPATH.
+    """
+    gcc = shutil.which("gcc")
+    if gcc is None:
+        pytest.skip("gcc is required")
+
+    pkg = tmp_path / "pkg"
+    (pkg / "liba").mkdir(parents=True)
+    (pkg / "libb").mkdir(parents=True)
+    (tmp_path / "hello.py").write_text("print('hi')\n", encoding="utf_8")
+    _compile_shared(
+        gcc,
+        pkg / "liba" / "liba.so",
+        "int a(void){return 1;}\n",
+        ["-Wl,-soname,liba.so"],
+    )
+    _compile_shared(
+        gcc,
+        pkg / "libb" / "libb.so",
+        "int b(void){return 2;}\n",
+        ["-Wl,-soname,libb.so"],
+    )
+    _compile_shared(
+        gcc,
+        pkg / "app.so",
+        "int a(void); int b(void); int app(void){return a()+b();}\n",
+        [
+            "-L" + os.fspath(pkg / "liba"),
+            "-L" + os.fspath(pkg / "libb"),
+            "-la",
+            "-lb",
+            "-Wl,-rpath," + os.fspath(pkg / "liba"),
+            "-Wl,-rpath," + os.fspath(pkg / "libb"),
+        ],
+    )
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        textwrap.dedent(
+            """\
+            import os
+            from pathlib import Path
+
+            from cx_Freeze import Freezer
+
+            root = Path(os.environ["RPATH_ROOT"])
+            os.chdir(root)
+            out = root / "out"
+            freezer = Freezer(
+                executables=["hello.py"], target_dir=out, silent=3
+            )
+            copied = out / "lib" / "app.so"
+            freezer._copy_file(
+                root / "pkg" / "app.so", copied, copy_dependent_files=True
+            )
+            print("RPATH=" + freezer.get_rpath(copied))
+            """
+        ),
+        encoding="utf_8",
+    )
+
+    rpaths = []
+    for seed in ("1", "2"):
+        env = os.environ.copy()
+        env["PYTHONHASHSEED"] = seed
+        env["RPATH_ROOT"] = os.fspath(tmp_path)
+        result = subprocess.run(
+            [sys.executable, os.fspath(worker)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        found = [
+            line.removeprefix("RPATH=")
+            for line in result.stdout.splitlines()
+            if line.startswith("RPATH=")
+        ]
+        assert found, result.stdout
+        rpaths.append(found[-1])
+
+    assert rpaths[0] == "$ORIGIN/liba:$ORIGIN/libb"
+    assert rpaths[1] == rpaths[0]

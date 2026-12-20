@@ -1452,9 +1452,12 @@ class LinuxFreezer(Freezer, ELFParser):
         source_dir = source.parent
         target_dir = target.parent
         lib_files = self.finder.lib_files
-        fix_rpath = set()
+        # A set would make the rpath follow PYTHONHASHSEED, so two freezes
+        # of the same source would write different bytes into the binary.
+        fix_rpath: list[str] = []
         fix_needed = {}
-        for dependent in self.get_dependent_files(source):
+        dependents = sorted(self.get_dependent_files(source), key=os.fspath)
+        for dependent in dependents:
             if not self._should_copy_file(dependent):
                 continue
             dependent_source = dependent.resolve()
@@ -1481,7 +1484,7 @@ class LinuxFreezer(Freezer, ELFParser):
                     # copied to another location and is relative to the source
                     dependent_target = target_dir / dependent_name
                     relative = Path(dependent_name)
-                    for file in self.files_copied:
+                    for file in sorted(self.files_copied, key=os.fspath):
                         if file.name == dependent_name:
                             try:
                                 relative = file.relative_to(target_dir)
@@ -1491,7 +1494,9 @@ class LinuxFreezer(Freezer, ELFParser):
                                     os.path.relpath(file, target_dir)
                                 )
                             break
-            fix_rpath.add(f"$ORIGIN/{relative.parent.as_posix()}")
+            origin = f"$ORIGIN/{relative.parent.as_posix()}"
+            if origin not in fix_rpath:
+                fix_rpath.append(origin)
             self._copy_file(
                 dependent_source, dependent_target, copy_dependent_files
             )
