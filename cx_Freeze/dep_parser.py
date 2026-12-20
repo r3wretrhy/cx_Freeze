@@ -398,7 +398,11 @@ class ELFParser(Parser):
         rpath = self.get_rpath(filename)
         if rpath:
             origin = Path(filename).parent.as_posix()
-            rpath_list = rpath.replace("$ORIGIN", origin).split(":")
+            rpath_list = (
+                rpath.replace("${ORIGIN}", origin)
+                .replace("$ORIGIN", origin)
+                .split(":")
+            )
             return [Path(p).resolve() for p in rpath_list]
         return None
 
