@@ -260,7 +260,10 @@ class VersionInfo:
         build = 0
         file_flags = 0
         path = Path(path)
-        if self.debug is None or path.stem.lower().endswith("_d"):
+        is_debug = self.debug
+        if is_debug is None:
+            is_debug = path.stem.lower().endswith("_d")
+        if is_debug:
             file_flags += 1
         if self.valid_version.is_devrelease:
             file_flags += 8

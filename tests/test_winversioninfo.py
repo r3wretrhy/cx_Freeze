@@ -185,3 +185,22 @@ class TestVersionInfo:
         tmp_package.monkeypatch.setenv("CX_FREEZE_STAMP", "pywin32")
         result = tmp_package.run("python -m cx_Freeze.winversioninfo")
         assert result.ret > 0
+
+
+@pytest.mark.parametrize(
+    ("debug", "filename", "expected_debug_flag"),
+    [
+        (None, "app.exe", 0),
+        (None, "app_d.exe", 1),
+        (True, "app.exe", 1),
+        (False, "app_d.exe", 0),
+    ],
+)
+def test_version_info_debug_file_flag(
+    debug: bool | None,
+    filename: str,
+    expected_debug_flag: int,
+) -> None:
+    """Verify VS_FF_DEBUG matches explicit debug flag or _d filename suffix."""
+    info = VersionInfo("1.0.0", debug=debug).version_info(Path(filename))
+    assert (info.Value.dwFileFlags & 1) == expected_debug_flag
