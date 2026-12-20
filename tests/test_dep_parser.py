@@ -145,3 +145,27 @@ def test_verify_patchelf_older(tmp_package: TempPackageVenv) -> None:
     msg = r"patchelf\s+(\d+(.\d+)?)\s+found."
     with pytest.raises(ValueError, match=msg):
         ELFParser([], [], 0, {})
+
+
+@pytest.mark.skipif(not IS_LINUX, reason="Linux test")
+def test_elf_parser_get_resolved_rpath_origin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Test get_resolved_rpath expands both $ORIGIN and ${ORIGIN}."""
+    parser = ELFParser([], [], 3, {})
+    bin_dir = tmp_path / "app" / "bin"
+    lib_dir = tmp_path / "app" / "lib"
+    sub_dir = bin_dir / "sub"
+    bin_dir.mkdir(parents=True)
+    lib_dir.mkdir(parents=True)
+    sub_dir.mkdir(parents=True)
+    exe = bin_dir / "myexe"
+    exe.write_bytes(b"")
+
+    monkeypatch.setattr(
+        parser, "get_rpath", lambda _: "${ORIGIN}/../lib:$ORIGIN/sub"
+    )
+    assert parser.get_resolved_rpath(exe) == [
+        lib_dir.resolve(),
+        sub_dir.resolve(),
+    ]
